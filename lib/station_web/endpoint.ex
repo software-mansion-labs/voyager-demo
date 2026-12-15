@@ -11,6 +11,10 @@ defmodule StationWeb.Endpoint do
     same_site: "Lax"
   ]
 
+  # First, so a probe every few seconds is answered before anything is parsed,
+  # logged or given a session - and never reaches `/`, which docks a ship.
+  plug :healthz
+
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
@@ -51,4 +55,12 @@ defmodule StationWeb.Endpoint do
   plug Plug.Head
   plug Plug.Session, @session_options
   plug StationWeb.Router
+
+  # For a load balancer or a kubelet. It says the endpoint answers, nothing
+  # more: a congested station is the demo working, not a pod to restart.
+  defp healthz(%{path_info: ["healthz"]} = conn, _opts) do
+    conn |> send_resp(200, "ok") |> halt()
+  end
+
+  defp healthz(conn, _opts), do: conn
 end

@@ -13,6 +13,19 @@ defmodule Station.LeaderboardTest do
     assert [%{ship: "nostromo"}, %{ship: "falcon"}] = Leaderboard.top(2)
   end
 
+  test "the manifest keeps every ship that carried a cargo type, once each" do
+    Leaderboard.record("nostromo", "ice", 3)
+    Leaderboard.record("nostromo", "ice", 1)
+    Leaderboard.record("falcon", "ice", 1)
+    Leaderboard.record("falcon", "ore", 1)
+
+    assert Enum.sort(Leaderboard.carriers("ice")) == ["falcon", "nostromo"]
+    assert Leaderboard.carriers("ore") == ["falcon"]
+
+    Leaderboard.reset()
+    assert Leaderboard.carriers("ice") == []
+  end
+
   # This is the third level of the persistence story the booth tells: the board
   # has to come back after the node itself is gone.
   test "survives a restart of the process that owns the table" do

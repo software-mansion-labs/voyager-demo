@@ -34,7 +34,8 @@ defmodule Station.OpsPanel do
           optional(:freighters) => non_neg_integer(),
           optional(:haulers) => non_neg_integer(),
           optional(:freighter_interval_ms) => pos_integer(),
-          optional(:hauler_interval_ms) => pos_integer()
+          optional(:hauler_interval_ms) => pos_integer(),
+          optional(:scanner_fault_percent) => non_neg_integer()
         }
 
   @type settings :: %{
@@ -44,7 +45,8 @@ defmodule Station.OpsPanel do
           yield_to_visitors: boolean(),
           show_qr: boolean(),
           freighter_interval_ms: pos_integer(),
-          hauler_interval_ms: pos_integer()
+          hauler_interval_ms: pos_integer(),
+          scanner_fault_percent: non_neg_integer()
         }
 
   # Pace limits, in milliseconds. The floor keeps an autoclicker's worth of
@@ -57,9 +59,21 @@ defmodule Station.OpsPanel do
   @max_clerks 8
   @max_haulers 99
 
+  # A clerk inspects a misread container again until it reads, so the ceiling
+  # is what keeps that loop short: at half, a container takes two tries on
+  # average. At a hundred it would never leave the clerk.
+  @max_scanner_fault 50
+
   # The knobs a scenario may set. Everything else on the panel (yield, QR) is
   # about the room, not the demo, and a preset leaves it alone.
-  @scenario_keys [:clerks, :freighters, :haulers, :freighter_interval_ms, :hauler_interval_ms]
+  @scenario_keys [
+    :clerks,
+    :freighters,
+    :haulers,
+    :freighter_interval_ms,
+    :hauler_interval_ms,
+    :scanner_fault_percent
+  ]
 
   @spec start_link(keyword()) :: GenServer.on_start()
   def start_link(opts), do: GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -84,6 +98,13 @@ defmodule Station.OpsPanel do
   @doc "One clerk per scheduler, capped at what the television can draw."
   @spec default_clerks() :: pos_integer()
   def default_clerks, do: InspectionCrew.default_size() |> min(@max_clerks) |> max(2)
+
+  @doc "How often a clerk's scanner misreads a container, in percent."
+  @spec scanner_fault_percent() :: non_neg_integer()
+  def scanner_fault_percent, do: settings().scanner_fault_percent
+
+  @spec max_scanner_fault() :: pos_integer()
+  def max_scanner_fault, do: @max_scanner_fault
 
   @doc "Whether the television shows the QR codes."
   @spec show_qr?() :: boolean()
@@ -122,6 +143,21 @@ defmodule Station.OpsPanel do
   @spec set_clerks(pos_integer()) :: :ok
   def set_clerks(count) when is_integer(count) and count >= 1 and count <= @max_clerks do
     GenServer.call(__MODULE__, {:set_clerks, count})
+  end
+
+  @doc """
+  Breaks the clerks' scanners: this many inspections in a hundred end in a
+  misread and are done again.
+
+  The one problem on the station that no queue length explains. The clerk
+  looks busy and healthy while its mailbox grows on traffic it should handle;
+  a trace of `Station.Cargo.inspect_container/1` shows the exceptions. Zero
+  mends the scanners.
+  """
+  @spec set_scanner_fault(non_neg_integer()) :: :ok
+  def set_scanner_fault(percent)
+      when is_integer(percent) and percent >= 0 and percent <= @max_scanner_fault do
+    GenServer.call(__MODULE__, {:set_scanner_fault, percent})
   end
 
   @doc "Exactly this many haulers on duty. Zero is a warehouse nobody drains."
@@ -214,8 +250,8 @@ defmodule Station.OpsPanel do
   end
 
   @doc """
-  Puts a scenario's settings in place in one go: clerks, traffic, haulers and
-  both paces. Nothing is cleared - the shelf, the queues and the leaderboard
+  Puts a scenario's settings in place in one go: clerks, traffic, haulers, both
+  paces and the scanner fault. Nothing is cleared - the shelf, the queues and the leaderboard
   are as they were, so the story can start from where the last one ended.
   """
   @spec apply_scenario(atom()) :: :ok | {:error, :unknown_scenario}
@@ -278,6 +314,22 @@ defmodule Station.OpsPanel do
     {:reply, :ok, state}
   end
 
+  # Read by the clerks once per inspection, straight from the term.
+  def handle_call({:set_scanner_fault, percent}, _from, state) do
+    update(:scanner_fault_percent, percent)
+
+    Events.emit(
+      :ops,
+      if(percent == 0,
+        do: "SCANNERS MENDED",
+        else: "SCANNER FAULT -> #{percent}% OF INSPECTIONS MISREAD"
+      ),
+      if(percent == 0, do: :info, else: :warning)
+    )
+
+    {:reply, :ok, state}
+  end
+
   def handle_call({:set_haulers, count}, _from, state) do
     TrafficControl.set_haulers(count)
     update(:haulers, count)
@@ -318,7 +370,8 @@ defmodule Station.OpsPanel do
 
   # Same moves as the individual switches, in the same order each makes them:
   # act on the station, then publish the setting. The paces are read by every
-  # freighter and hauler on its next tick, so they need only the term.
+  # freighter and hauler on its next tick, and the scanner fault by every clerk
+  # on its next container, so they need only the term.
   def handle_call({:apply_scenario, scenario}, _from, state) do
     target = scenario_settings(scenario)
     InspectionCrew.staff(target.clerks)
@@ -388,7 +441,8 @@ defmodule Station.OpsPanel do
       yield_to_visitors: Application.fetch_env!(:station, :yield_to_visitors),
       show_qr: true,
       freighter_interval_ms: Application.fetch_env!(:station, :freighter_interval_ms),
-      hauler_interval_ms: Application.fetch_env!(:station, :hauler_interval_ms)
+      hauler_interval_ms: Application.fetch_env!(:station, :hauler_interval_ms),
+      scanner_fault_percent: Application.fetch_env!(:station, :scanner_fault_percent)
     }
   end
 end

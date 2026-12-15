@@ -1,0 +1,96 @@
+# The station itself: one pod, one disk, one Service.
+#
+# One replica, and it has to stay one. Every ship, the warehouse and the
+# leaderboard live in this node's processes and ETS tables; a second pod would
+# be a second station behind the same address, and each phone would land on
+# whichever one the load balancer picked.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: station-leaderboard
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: station
+spec:
+  replicas: 1
+  # The disk attaches to one pod at a time, so the old pod goes before the new
+  # one comes. A deploy is a few seconds of "reconnecting" on every screen and
+  # an empty station; the leaderboard is back from the disk.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: station}
+  template:
+    metadata:
+      labels: {app: station}
+    spec:
+      # The image runs as the unprivileged user `app` (uid 1000). fsGroup makes
+      # the mounted disk writable for it.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+      containers:
+        - name: station
+          image: station
+          envFrom:
+            # SECRET_KEY_BASE, STATION_COOKIE, STATION_OPS_PASSWORD
+            - secretRef: {name: station-env}
+          env:
+            # The hostname the phones reach. LiveView refuses a websocket from
+            # any other origin, and the QR code on the television carries it.
+            - {name: PHX_HOST, value: station.example.com}
+            - {name: STATION_DOCK_URL, value: "https://station.example.com"}
+            # Loopback on purpose: Voyager attaches through a tunnel
+            # (kubectl port-forward, or sshd in this pod), and at the far end
+            # of either the node is on 127.0.0.1. The name also survives every
+            # restart, so a saved connection in Voyager keeps working.
+            - {name: STATION_NODE_NAME, value: station@127.0.0.1}
+            - {name: STATION_DIST_PORT, value: "9100"}
+          ports:
+            - {name: http, containerPort: 4000}
+            - {name: epmd, containerPort: 4369}
+            - {name: dist, containerPort: 9100}
+          # Two CPUs exactly. The BEAM starts one scheduler per CPU it is
+          # allowed, and the "CPU bottleneck" story on /ops is written for
+          # two. Requests equal limits, so nothing else on the node takes the
+          # time the inspection cost was calibrated with.
+          resources:
+            requests: {cpu: "2", memory: 2Gi}
+            limits: {cpu: "2", memory: 2Gi}
+          readinessProbe:
+            httpGet: {path: /healthz, port: http}
+            periodSeconds: 5
+          # No liveness probe, deliberately. A congested station is the demo
+          # working; a probe that restarts it under load would empty the
+          # room's ships mid-story. If the BEAM dies the container exits and
+          # is restarted anyway.
+          volumeMounts:
+            - {name: leaderboard, mountPath: /var/lib/station}
+      volumes:
+        - name: leaderboard
+          persistentVolumeClaim: {claimName: station-leaderboard}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: station
+  annotations:
+    # The load balancer talks to the pod directly, with the settings in
+    # ingress.yaml.
+    cloud.google.com/neg: '{"ingress": true}'
+    cloud.google.com/backend-config: '{"default": "station"}'
+spec:
+  selector: {app: station}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+  # 4369 and 9100 are not here on purpose. Nothing in the cluster needs the
+  # node's distribution; Voyager reaches it through a tunnel into the pod.

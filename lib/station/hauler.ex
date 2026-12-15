@@ -22,6 +22,7 @@ defmodule Station.Hauler do
   @impl true
   def init(_opts) do
     Process.flag(:priority, :low)
+    :proc_lib.set_label({:hauler, :collecting})
     schedule()
     {:ok, %{hauled: 0}}
   end

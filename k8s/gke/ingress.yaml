@@ -1,0 +1,47 @@
+# The way in from the internet: a Google load balancer with a Google-managed
+# certificate, on an address reserved beforehand so DNS can point at it:
+#
+#   gcloud compute addresses create station-ip --global
+#
+# The certificate is only issued once the hostname resolves to that address,
+# and can take from minutes to hours. Do the DNS record first.
+apiVersion: cloud.google.com/v1
+kind: BackendConfig
+metadata:
+  name: station
+spec:
+  # For a websocket this is the longest a connection may live, idle or not, and
+  # the default is 30 seconds. Every phone and the television hold one; an hour
+  # means LiveView reconnects (invisibly) once an hour instead of twice a minute.
+  timeoutSec: 3600
+  # Not "/": opening the front door docks a ship. /healthz is excluded from the
+  # https redirect, which a probe over plain HTTP would otherwise get.
+  healthCheck:
+    type: HTTP
+    requestPath: /healthz
+    port: 4000
+---
+apiVersion: networking.gke.io/v1
+kind: ManagedCertificate
+metadata:
+  name: station
+spec:
+  domains:
+    - station.example.com
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: station
+  annotations:
+    kubernetes.io/ingress.class: gce
+    kubernetes.io/ingress.global-static-ip-name: station-ip
+    networking.gke.io/managed-certificates: station
+    # Port 80 stays open: the station itself redirects http to https, from the
+    # X-Forwarded-Proto header the load balancer sets.
+spec:
+  defaultBackend:
+    service:
+      name: station
+      port:
+        number: 80

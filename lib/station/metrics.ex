@@ -23,7 +23,8 @@ defmodule Station.Metrics do
     :warehouse_reductions,
     :run_queue,
     :process_count,
-    :atom_count
+    :atom_count,
+    :misreads
   ]
 
   @term_key {__MODULE__, :ref}
@@ -44,6 +45,7 @@ defmodule Station.Metrics do
           | :run_queue
           | :process_count
           | :atom_count
+          | :misreads
 
   @doc "Creates the counter array. Called once, from the application supervisor."
   @spec setup() :: :ok

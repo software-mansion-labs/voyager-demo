@@ -14,7 +14,9 @@ config :station, StationWeb.Endpoint,
   force_ssl: [
     rewrite_on: [:x_forwarded_proto],
     exclude: [
-      # paths: ["/health"],
+      # A load balancer probes over plain HTTP with the pod's address as the
+      # host; redirected to https it would call a healthy station unhealthy.
+      paths: ["/healthz"],
       hosts: ["localhost", "127.0.0.1"]
     ]
   ]

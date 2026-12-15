@@ -93,6 +93,13 @@ config :station,
   # and `OpsPanel.set_clerks/1` (or /ops) puts more on shift. The CREW button
   # on /ops is one per scheduler, capped at eight.
   clerks: 1,
+  # How often a clerk's scanner misreads a container, in percent. A misread
+  # raises at the end of the inspection and the clerk inspects the same
+  # container again, so nothing is lost - the work is just done twice, and only
+  # a trace of `Station.Cargo.inspect_container/1` shows why the queue grows.
+  # Zero outside the flaky-scanner scenario; `OpsPanel.set_scanner_fault/1`
+  # (or /ops) turns it up.
+  scanner_fault_percent: 0,
 
   # --- haulers ---------------------------------------------------------------
   # The consumers. Deliberately few and slow at x1, so a room that has filled
@@ -132,7 +139,8 @@ config :station,
   # --- scenarios -------------------------------------------------------------
   # The rehearsed demos, one button each on /ops, in the order they are told.
   # A scenario names only the knobs it cares about (`clerks`, `freighters`,
-  # `haulers`, `freighter_interval_ms`, `hauler_interval_ms`); anything it does
+  # `haulers`, `freighter_interval_ms`, `hauler_interval_ms`,
+  # `scanner_fault_percent`); anything it does
   # not name goes back to the baseline above, so two presses in a row always
   # land on the same station. `steps` is the presenter's script, printed on the
   # card: which Voyager tab to open, what to click, what should be happening
@@ -148,7 +156,11 @@ config :station,
           "away as fast as it clears.",
         "Node Info: memory flat, run queues at zero. This is the baseline to " <>
           "compare the other stories against, and the place to come back to " <>
-          "between them."
+          "between them.",
+        "Supervision tree: the station app. Station.Game holds everything a " <>
+          "visitor can touch. Scan the QR code with a phone and a ship_* node " <>
+          "appears under Station.DockingBay; open it - its label says what it " <>
+          "carries, and Monitors lists the LiveView process behind that phone."
       ],
       clerks: 1,
       freighters: 2,
@@ -201,17 +213,47 @@ config :station,
       title: "CPU bottleneck",
       steps: [
         "Processes: clerk_01 to clerk_08 are on shift. Sort by message queue - " <>
-          "the queue spreads over all eight and keeps growing, yet some of them " <>
-          "show as waiting, not running, while their queue climbs.",
+          "the queue spreads over all eight and keeps growing, yet most of them " <>
+          "show as runnable, not running: ready to work, with no scheduler free.",
         "Node Info: the schedulers card. Two schedulers online, run queues " <>
           "stacked - the machine has only two cores, so only two clerks ever " <>
           "run at once. More processes is not more CPU.",
+        "On a laptop with more cores this shows nothing - eight clerks keep " <>
+          "up. Start the station with --erl \"+S 2\" to get the two-core box.",
         "Ease off: set the freighter pace back up under SIMULATED VISITORS, or " <>
           "press Steady state."
       ],
       clerks: 8,
       freighters: 8,
       freighter_interval_ms: 300
+    },
+    %{
+      id: :flaky_scanner,
+      title: "Flaky scanner",
+      steps: [
+        "Processes: sort by message queue length. clerk_01 climbs - on three " <>
+          "freighters, which one clerk should handle with room to spare. " <>
+          "Memory, reductions, state: nothing here says why.",
+        "Tracing: new session on Station.Cargo.inspect_container/1 with return " <>
+          "values on and arguments off (a container is up to a thousand " <>
+          "binaries). Start it.",
+        "The event log: about half the calls end in an exception instead of " <>
+          "a return, each after a full-length inspection. The Outcome chart " <>
+          "says the same in one glance. Click one: scanner misread.",
+        "Narrow it down: edit the session and add a match spec, " <>
+          "fn [%{type: \"machinery\"}] -> true end, or limit it to clerk_01's " <>
+          "pid. Scope local on Station.Clerk shows the retry itself.",
+        "Analyze with AI: paste the copied prompt into a coding agent and let " <>
+          "it read the session over MCP.",
+        "Fix live: set SCANNER FAULT to 0 under INSPECTION below, resume the " <>
+          "session - the exceptions stop and clerk_01's queue drains."
+      ],
+      # Three freighters are about two thirds of one clerk. With every
+      # second inspection done twice that is a third too much: the queue gains
+      # a container every couple of seconds and drains in ten once mended.
+      clerks: 1,
+      freighters: 3,
+      scanner_fault_percent: 50
     }
   ],
 

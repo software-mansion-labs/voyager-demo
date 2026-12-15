@@ -442,7 +442,7 @@ This is a booth demo, not a product. Read `README.md` and `docs/concept.md`
 first - most of what looks odd here is deliberate and the reason is written
 down.
 
-Four rules the code sticks to, all of which the demo would break without:
+Six rules the code sticks to, all of which the demo would break without:
 
 - **Never send `Station.Warehouse` a message to measure it.** It is the process
   the demo deliberately congests, so a dashboard asking it about itself queues
@@ -467,4 +467,13 @@ Four rules the code sticks to, all of which the demo would break without:
   offered load constant per crowd, and the traffic knob only means anything if
   more freighters is more load. Off by default; `/ops` turns them on.
 
-No Ecto. All state is in processes, one ETS table and one file on disk.
+- **The scanner raises on purpose.** `Station.Cargo.inspect_container/1` raises
+  on a misread (`scanner_fault_percent`, zero by default) and
+  `Station.Clerk.check/1` rescues it and inspects again. That exception is the
+  only thing on the station a Voyager tracing session can find and nothing else
+  can, so do not turn it into a return value. The retry stays in `Station.Clerk`
+  and calls `Station.Cargo` by its full name: a call trace only sees calls
+  between modules. Whatever inspects a container goes through `check/1`, so a
+  misread never loses cargo and never crashes the warehouse.
+
+No Ecto. All state is in processes, a handful of ETS tables and one file on disk.

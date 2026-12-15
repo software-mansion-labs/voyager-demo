@@ -35,6 +35,7 @@ defmodule StationWeb.OpsLive do
     |> assign(:scenarios, scenarios())
     |> assign(:count_form, to_form(%{}, as: :traffic))
     |> assign(:clerks_form, to_form(%{}, as: :clerks))
+    |> assign(:scanner_form, to_form(%{}, as: :scanner))
     |> assign(:haulers_form, to_form(%{}, as: :haulers))
     |> assign(:freighter_pace_form, to_form(%{}, as: :freighter_pace))
     |> assign(:hauler_pace_form, to_form(%{}, as: :hauler_pace))
@@ -124,6 +125,17 @@ defmodule StationWeb.OpsLive do
 
   def handle_event("clerks", %{"count" => count}, socket) do
     set_clerks(count)
+    {:noreply, refresh(socket)}
+  end
+
+  def handle_event("scanner", %{"scanner" => %{"percent" => percent}}, socket) do
+    max = OpsPanel.max_scanner_fault()
+
+    case Integer.parse(to_string(percent)) do
+      {n, ""} when n >= 0 and n <= max -> OpsPanel.set_scanner_fault(n)
+      _ -> :ok
+    end
+
     {:noreply, refresh(socket)}
   end
 
@@ -232,8 +244,10 @@ defmodule StationWeb.OpsLive do
       plural(settings.freighters, "freighter"),
       plural(settings.haulers, "hauler"),
       "container every #{settings.freighter_interval_ms} ms",
-      "pickup every #{settings.hauler_interval_ms} ms"
+      "pickup every #{settings.hauler_interval_ms} ms",
+      settings.scanner_fault_percent > 0 && "scanner fault #{settings.scanner_fault_percent}%"
     ]
+    |> Enum.filter(& &1)
     |> Enum.join(" · ")
   end
 
@@ -314,7 +328,12 @@ defmodule StationWeb.OpsLive do
                 "ETS: the table list. :station_leaderboard, :station_warehouse_shelf and the " <>
                   "status tables, each with its owner, size and memory. LiveDashboard has no such tab.",
                 "Open :station_leaderboard: one row per ship that ever docked, with what it " <>
-                  "delivered - the same numbers as the board on the television.",
+                  "delivered - the same numbers as the board on the television. Look a ship up " <>
+                  "by its key - the name on a visitor's phone, without the ship_ prefix.",
+                "Open :station_manifest, a bag: look up the key ice and page through every " <>
+                  "ship that ever delivered it - many rows under one key.",
+                "Copy search prompt, paste it into a coding agent and ask for the ships with " <>
+                  "more than 50 containers: the agent writes the match spec and runs it over MCP.",
                 "The point of it: the table outlives the process. Kill the warehouse from a " <>
                   "shell (OpsPanel.restart_warehouse()) and the cargo in flight dies, the " <>
                   "shelf table with it - the leaderboard does not move."
@@ -324,6 +343,39 @@ defmodule StationWeb.OpsLive do
                 <span class="font-pixel text-[10px] text-base-content/70">ETS TABLES</span>
                 <span class="font-mono text-[10px] text-base-content/50">
                   no preset needed - any of the above will do
+                </span>
+              </div>
+            </.scenario_card>
+
+            <%!-- Not a preset either: what to type into a coding agent that
+                  has Voyager's MCP server, one prompt per group of tools. --%>
+            <.scenario_card
+              id="scenario-agent"
+              steps={[
+                "\"Which Voyager connections are saved? Connect to the station.\" - the " <>
+                  "agent lists them and connects; a cookie it does not have is typed in " <>
+                  "Voyager, never in the chat.",
+                "\"How is the node doing?\" - memory, schedulers, run queues and limits " <>
+                  "from Node Info, in a sentence.",
+                "\"Which process has the longest message queue, and what is waiting in " <>
+                  "it?\" - works best on Growing inspection queue: it finds clerk_01 and " <>
+                  "reads its mailbox.",
+                "\"What is ship_<name> carrying, and who is monitoring whom?\" - the " <>
+                  "ship's label, state and monitors.",
+                "\"Which ships delivered more than 50 containers? Who has carried ice?\" - " <>
+                  "a match spec on :station_leaderboard, a key lookup on :station_manifest.",
+                "\"Which functions does Station.Cargo have?\" - the module list, the " <>
+                  "way the agent finds something to trace.",
+                "\"Trace Station.Cargo.inspect_container/1 with return values for 30 " <>
+                  "seconds and tell me how many calls fail.\" - works best on Flaky scanner. " <>
+                  "The session opens as a form in Voyager; accept it, and the agent " <>
+                  "watches it, reads the events and answers."
+              ]}
+            >
+              <div class="flex flex-col items-start gap-1 p-3">
+                <span class="font-pixel text-[10px] text-base-content/70">ASK THE AGENT</span>
+                <span class="font-mono text-[10px] text-base-content/50">
+                  Voyager's MCP server - Settings, MCP Server, add it to your agent
                 </span>
               </div>
             </.scenario_card>
@@ -500,6 +552,19 @@ defmodule StationWeb.OpsLive do
             min={1}
             max={OpsPanel.max_clerks()}
             value={@clerks_on_shift}
+          />
+
+          <%!-- The fault only a trace explains: see the Flaky scanner card. --%>
+          <.number_form
+            form={@scanner_form}
+            id="scanner-form"
+            event="scanner"
+            field="scanner[percent]"
+            label="SCANNER FAULT, % OF INSPECTIONS MISREAD"
+            min={0}
+            max={OpsPanel.max_scanner_fault()}
+            value={@settings.scanner_fault_percent}
+            hint={"A misread raises and the clerk inspects again. #{@stats.misreads} misreads so far."}
           />
         </.panel>
 

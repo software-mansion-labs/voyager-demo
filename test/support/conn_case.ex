@@ -43,7 +43,10 @@ defmodule StationWeb.ConnCase do
     Station.Case.settle()
     Station.Leaderboard.reset()
     Station.Metrics.reset()
+    # The per-type hauled counters live in the shelf table, not in the metrics.
+    Station.Warehouse.reset_collected()
     Station.OpsPanel.set_clerks(1)
+    Station.OpsPanel.set_scanner_fault(0)
     Station.OpsPanel.set_show_qr(true)
     Station.OpsPanel.set_haulers(Application.fetch_env!(:station, :haulers))
 

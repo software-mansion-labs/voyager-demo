@@ -16,6 +16,15 @@ defmodule StationWeb.DockControllerTest do
     assert ShipNames.to_slug(name) == slug
   end
 
+  # What a load balancer hits every few seconds: it must never dock a ship.
+  test "the health check answers without docking anything", %{conn: conn} do
+    conn = get(conn, "/healthz")
+
+    assert response(conn, 200) == "ok"
+    assert DockingBay.list() == []
+    assert get_resp_header(conn, "set-cookie") == []
+  end
+
   test "a full station sends the visitor to the television in observer mode", %{conn: conn} do
     for _ <- 1..DockingBay.capacity(), do: {:ok, _} = DockingBay.dock()
 

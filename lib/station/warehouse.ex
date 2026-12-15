@@ -155,6 +155,7 @@ defmodule Station.Warehouse do
       stored_bytes: Metrics.get(:stored_bytes),
       accepted: Metrics.get(:accepted),
       inspected: Metrics.get(:inspected),
+      misreads: Metrics.get(:misreads),
       collected: Metrics.get(:collected),
       capacity: capacity(),
       full?: Metrics.get(:stored) >= capacity()
@@ -315,7 +316,7 @@ defmodule Station.Warehouse do
   # restarting. Rather than drop the container, the warehouse checks this one
   # itself; the next one goes to a clerk again.
   defp route(state, ship, container, {}) do
-    _checksum = Cargo.inspect_container(container)
+    _checksum = Station.Clerk.check(container)
     Metrics.add(:inspected, 1)
     store(state, ship, container)
   end

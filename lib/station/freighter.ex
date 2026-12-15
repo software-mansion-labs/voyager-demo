@@ -50,6 +50,7 @@ defmodule Station.Freighter do
 
     name = Keyword.fetch!(opts, :name)
     cargo_type = Keyword.get_lazy(opts, :cargo_type, fn -> Enum.random(Cargo.types()) end)
+    :proc_lib.set_label({:freighter, cargo_type})
 
     state = %{
       name: name,

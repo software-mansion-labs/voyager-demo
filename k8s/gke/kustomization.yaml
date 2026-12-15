@@ -1,0 +1,26 @@
+# Voyager Station on GKE.
+#
+#   kubectl create namespace station
+#   kubectl -n station create secret generic station-env ...   (see README.md)
+#   kubectl apply -k k8s/gke
+#
+# Two things to fill in before the first apply: the image below, and the
+# hostname - grep for station.example.com, three lines in two files.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: station
+
+resources:
+  - station.yaml
+  - ingress.yaml
+
+images:
+  - name: station
+    newName: REGION-docker.pkg.dev/PROJECT/station/station
+    newTag: latest
+
+# Uncomment to add an sshd container next to the station, for Voyager's SSH
+# Tunnel. Read the top of the file first.
+# patches:
+#   - path: sshd.yaml

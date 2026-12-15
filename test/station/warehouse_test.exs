@@ -163,6 +163,34 @@ defmodule Station.WarehouseTest do
     assert is_integer(stats.queue)
   end
 
+  # The scanner fault is the one exception the station raises on purpose, and
+  # the promise that nothing is thrown away has to survive it.
+  test "a faulty scanner costs inspections, never cargo" do
+    OpsPanel.set_scanner_fault(OpsPanel.max_scanner_fault())
+
+    deliver("nostromo", "ice", 8)
+
+    assert Metrics.get(:stored) == 8
+    assert Metrics.get(:inspected) == 8
+    assert %{containers: 8} = Leaderboard.get("nostromo")
+  end
+
+  test "a clerk inspects a misread container again, and counts the misread" do
+    OpsPanel.set_scanner_fault(OpsPanel.max_scanner_fault())
+
+    # Forty coin flips: the odds of not one misread are one in a trillion.
+    for container <- Cargo.build_hold("ice", 40) do
+      assert is_integer(Station.Clerk.check(container))
+    end
+
+    assert Metrics.get(:misreads) > 0
+
+    OpsPanel.set_scanner_fault(0)
+    before = Metrics.get(:misreads)
+    for container <- Cargo.build_hold("ice", 40), do: Cargo.inspect_container(container)
+    assert Metrics.get(:misreads) == before
+  end
+
   defp deliver(ship, type, count) do
     for container <- Cargo.build_hold(type, count) do
       Warehouse.accept(ship, container)

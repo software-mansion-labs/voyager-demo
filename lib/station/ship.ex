@@ -109,6 +109,9 @@ defmodule Station.Ship do
     name = Keyword.fetch!(opts, :name)
     cargo_type = Keyword.fetch!(opts, :cargo_type)
     parked = Keyword.get(opts, :restore)
+    # What Voyager shows next to the pid: the one thing about this ship that
+    # its registered name does not say.
+    :proc_lib.set_label({:ship, cargo_type})
 
     state = %{
       name: name,

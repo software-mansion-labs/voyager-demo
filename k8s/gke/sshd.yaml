@@ -1,0 +1,56 @@
+# Optional: an sshd container next to the station, so Voyager can attach with
+# SSH Tunnel instead of (or as well as) Direct. It shares the pod's network, so
+# from it the node is on 127.0.0.1 - the name it already has.
+#
+# Off by default because it is a second container in the one pod the booth
+# depends on: if it fails to start, the pod is not ready and the load balancer
+# stops sending the station traffic. Try it before the day, not on it.
+#
+#   kubectl -n station create secret generic station-sshd \
+#     --from-file=PUBLIC_KEY=$HOME/.ssh/id_ed25519.pub
+#   # then uncomment `patches` in kustomization.yaml and apply
+#
+#   kubectl -n station port-forward deploy/station 2222:2222
+#   # Voyager: SSH Tunnel, host 127.0.0.1, port 2222, user voyager,
+#   # node station@127.0.0.1
+#
+# The image runs as root and downloads its TCP-forwarding add-on when it
+# starts, so the pod needs a way out to the internet.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: station
+spec:
+  template:
+    spec:
+      # The station keeps uid 1000; only sshd needs root. fsGroup stays, for
+      # the disk.
+      securityContext:
+        runAsNonRoot: false
+        runAsUser: null
+        runAsGroup: null
+      containers:
+        - name: station
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+        - name: sshd
+          image: lscr.io/linuxserver/openssh-server:latest
+          env:
+            - {name: USER_NAME, value: voyager}
+            - {name: PUID, value: "1000"}
+            - {name: PGID, value: "1000"}
+            # Without this sshd refuses the port forwarding Voyager's tunnel is made of.
+            - {name: DOCKER_MODS, value: "linuxserver/mods:openssh-server-ssh-tunnel"}
+            - name: PUBLIC_KEY
+              valueFrom:
+                secretKeyRef: {name: station-sshd, key: PUBLIC_KEY}
+          ports:
+            - {name: ssh, containerPort: 2222}
+          securityContext:
+            runAsUser: 0
+            runAsGroup: 0
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 100m, memory: 128Mi}

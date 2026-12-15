@@ -10,6 +10,13 @@ defmodule Station.Leaderboard do
 
   The table is public so the warehouse can bump counters straight from its own
   process. This module only owns it, snapshots it and hands out reads.
+
+  Next to it sits `:station_manifest`, a `:bag` of `{cargo_type, ship}`: which
+  ships have ever delivered which cargo. A bag keeps many rows under one key
+  and drops exact duplicates, so it is bounded by cargo types times the name
+  pool however long the booth runs. It is not in the snapshot: it is gone when
+  this process or the node is, which a booth can afford for a table nothing
+  on the screens reads.
   """
 
   use GenServer
@@ -17,6 +24,7 @@ defmodule Station.Leaderboard do
   require Logger
 
   @table :station_leaderboard
+  @manifest :station_manifest
   @snapshot_every :timer.seconds(30)
 
   @type row :: %{
@@ -38,8 +46,13 @@ defmodule Station.Leaderboard do
     now = System.system_time(:second)
     :ets.update_counter(@table, ship, {3, containers}, {ship, cargo, 0, now})
     :ets.update_element(@table, ship, [{2, cargo}, {4, now}])
+    :ets.insert(@manifest, {cargo, ship})
     :ok
   end
+
+  @doc "Every ship that has delivered this cargo type, from the manifest."
+  @spec carriers(String.t()) :: [String.t()]
+  def carriers(cargo), do: for({_cargo, ship} <- :ets.lookup(@manifest, cargo), do: ship)
 
   @doc "Top `limit` ships by containers delivered."
   @spec top(pos_integer()) :: [row()]
@@ -111,6 +124,8 @@ defmodule Station.Leaderboard do
         :ets.new(@table, [:set, :public, :named_table, read_concurrency: true])
     end
 
+    :ets.new(@manifest, [:bag, :public, :named_table, read_concurrency: true])
+
     schedule_snapshot()
     {:ok, %{path: path}}
   end
@@ -118,6 +133,7 @@ defmodule Station.Leaderboard do
   @impl true
   def handle_call(:reset, _from, state) do
     :ets.delete_all_objects(@table)
+    :ets.delete_all_objects(@manifest)
     File.rm(state.path)
     {:reply, :ok, state}
   end

@@ -79,13 +79,27 @@ defmodule Station.Cargo do
   absorbs the crowd's cargo - memory visibly fills in minutes, and drains when
   the room quiets down. The per-type ratios survive the division: antimatter
   stays twenty times an ice cube whoever is in the room.
+
+  Raises on a scanner misread, `Station.OpsPanel.scanner_fault_percent/0` times
+  in a hundred - never, unless ops turned the fault on. The raise comes after
+  the work on purpose: a misread costs a whole inspection, which is what makes
+  a faulty scanner a throughput problem, and the exception is the only trace it
+  leaves. Callers go through `Station.Clerk.check/1`, which inspects again.
   """
   @spec inspect_container(container()) :: non_neg_integer()
-  def inspect_container(%{type: type, payload: payload}) do
+  def inspect_container(%{type: type, id: id, payload: payload}) do
     rounds = effective_rounds(type)
 
     digest = :crypto.hash(:sha256, :erlang.term_to_binary(payload))
-    Enum.reduce(1..rounds, :erlang.phash2(digest), fn n, acc -> :erlang.phash2({acc, n}) end)
+
+    checksum =
+      Enum.reduce(1..rounds, :erlang.phash2(digest), fn n, acc -> :erlang.phash2({acc, n}) end)
+
+    if :rand.uniform(100) <= Station.OpsPanel.scanner_fault_percent() do
+      raise "scanner misread #{type} container #{id}"
+    end
+
+    checksum
   end
 
   @doc "What one container of this type costs right now, crowd included."

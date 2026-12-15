@@ -277,4 +277,31 @@ defmodule StationWeb.OpsLiveTest do
     assert OpsPanel.freighters() == 0
     assert Dispatcher.fleet().freighters == 0
   end
+
+  test "the scanner fault is a number, and the flaky scanner scenario sets it", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/ops")
+
+    view |> form("#scanner-form", scanner: %{percent: "25"}) |> render_submit()
+    assert OpsPanel.scanner_fault_percent() == 25
+    assert OpsPanel.current_scenario() == nil
+
+    # Past the ceiling a container would never leave its clerk.
+    render_submit(view, "scanner", %{"scanner" => %{"percent" => "100"}})
+    assert OpsPanel.scanner_fault_percent() == 25
+
+    view |> element("#scenario-flaky_scanner") |> render_click()
+    assert OpsPanel.scanner_fault_percent() == 50
+    assert OpsPanel.current_scenario() == :flaky_scanner
+
+    # Every other scenario mends the scanners: the fault is a knob like the rest.
+    view |> element("#scenario-steady_state") |> render_click()
+    assert OpsPanel.scanner_fault_percent() == 0
+  end
+
+  test "the scripts with no preset are on the panel too", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/ops")
+
+    assert has_element?(view, "#scenario-ets-card")
+    assert has_element?(view, "#scenario-agent-card")
+  end
 end

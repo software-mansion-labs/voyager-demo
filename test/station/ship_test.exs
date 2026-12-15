@@ -10,6 +10,11 @@ defmodule Station.ShipTest do
     %{ship: name}
   end
 
+  test "a ship is labelled with its cargo, for whoever opens it in Voyager", %{ship: ship} do
+    %{cargo_type: cargo} = Ship.status(ship)
+    assert :proc_lib.get_label(Process.whereis(ship)) == {:ship, cargo}
+  end
+
   test "one click moves exactly one container", %{ship: ship} do
     hold_size = Station.Cargo.hold_size()
 
