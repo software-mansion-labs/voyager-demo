@@ -1,0 +1,154 @@
+# voyager-demo with an sshd sidecar, for Voyager's "SSH Tunnel to sshd in the pod":
+#   kubectl port-forward -n station-sshd deploy/station 2222:2222
+#   SSH Tunnel: 127.0.0.1, port 2222, user voyager, node station@<pod IP>
+# Hardened like station-secure (Pod Security "restricted", non-root, read-only root FS);
+# sshd runs as uid 1001 and only forwards to ports 4369 and 9100 (sshd/sshd_config).
+# Created by kubectl, not stored here:
+#   Secret    station              SECRET_KEY_BASE, STATION_OPS_PASSWORD, STATION_COOKIE
+#   Secret    sshd-host-key        ssh_host_ed25519_key
+#   ConfigMap sshd-authorized-keys authorized_keys
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: station-sshd
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: station
+  namespace: station-sshd
+spec:
+  selector:
+    app: station
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: station
+  namespace: station-sshd
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: station
+  template:
+    metadata:
+      labels:
+        app: station
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: station
+          image: europe-central2-docker.pkg.dev/meta-fulcrum-516610-s1/voyager/station:main
+          envFrom:
+            - secretRef: { name: station }
+          env:
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            - { name: STATION_NODE_NAME, value: "station@$(POD_IP)" }
+            - { name: STATION_DIST_PORT, value: "9100" }
+            - { name: PHX_HOST, value: sshd.34-118-62-3.sslip.io }
+            # The release writes its runtime config to RELEASE_TMP at boot; the root FS is read-only.
+            - { name: RELEASE_TMP, value: /tmp }
+            - { name: ERL_CRASH_DUMP, value: /tmp/erl_crash.dump }
+          ports:
+            - { name: http, containerPort: 4000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          # force_ssl redirects every host but localhost, so probes send that Host header.
+          readinessProbe:
+            httpGet: { path: /leaderboard, port: http, httpHeaders: [{ name: Host, value: localhost }] }
+          livenessProbe:
+            httpGet: { path: /leaderboard, port: http, httpHeaders: [{ name: Host, value: localhost }] }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            # ponytail: leaderboard on an emptyDir, lost when the pod goes; use a PVC to keep it.
+            - { name: data, mountPath: /var/lib/station }
+        - name: sshd
+          image: europe-central2-docker.pkg.dev/meta-fulcrum-516610-s1/voyager/sshd:1
+          ports:
+            - { name: ssh, containerPort: 2222 }
+          securityContext:
+            runAsUser: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi }
+            limits: { memory: 64Mi }
+          volumeMounts:
+            - { name: host-key, mountPath: /etc/ssh/host, readOnly: true }
+            - { name: authorized-keys, mountPath: /etc/ssh/authorized, readOnly: true }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+        - name: data
+          emptyDir: { sizeLimit: 64Mi }
+        # Readable by group 1000 (fsGroup); sshd runs as uid 1001 in that group.
+        - name: host-key
+          secret: { secretName: sshd-host-key, defaultMode: 0440 }
+        - name: authorized-keys
+          configMap: { name: sshd-authorized-keys }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: station
+  namespace: station-sshd
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [sshd.34-118-62-3.sslip.io]
+      secretName: station-tls
+  rules:
+    - host: sshd.34-118-62-3.sslip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: station
+                port: { name: http }
+---
+# Only Traefik gets in (HTTP, and cert-manager's HTTP-01 solver). epmd, distribution
+# and sshd are reachable through kubectl port-forward only, which bypasses these.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: station-sshd
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-traefik
+  namespace: station-sshd
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: traefik }

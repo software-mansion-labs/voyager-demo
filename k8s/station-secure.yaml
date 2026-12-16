@@ -1,0 +1,182 @@
+# voyager-demo, hardened and clustered: 2 Erlang nodes (station@<pod IP>) joined by
+# dns_cluster over a headless Service, behind Traefik with sticky sessions.
+# Hardening: Pod Security "restricted", non-root, read-only root FS, no capabilities,
+# no service account token, distribution ports reachable only from the other replica.
+# Secret `station` (SECRET_KEY_BASE, STATION_OPS_PASSWORD, STATION_COOKIE) is created by kubectl.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: station-secure
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/warn: restricted
+---
+# dns_cluster resolves this name to the ready pods' IPs and connects to each.
+apiVersion: v1
+kind: Service
+metadata:
+  name: station-headless
+  namespace: station-secure
+spec:
+  clusterIP: None
+  selector:
+    app: station
+  ports:
+    - { name: epmd, port: 4369 }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: station
+  namespace: station-secure
+  annotations:
+    # A visitor's ship is a process registered on one node, so a visitor stays on that node.
+    traefik.ingress.kubernetes.io/service.sticky.cookie: "true"
+    traefik.ingress.kubernetes.io/service.sticky.cookie.name: station_node
+    traefik.ingress.kubernetes.io/service.sticky.cookie.secure: "true"
+    traefik.ingress.kubernetes.io/service.sticky.cookie.httponly: "true"
+spec:
+  selector:
+    app: station
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: station
+  namespace: station-secure
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: station
+  template:
+    metadata:
+      labels:
+        app: station
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector: { matchLabels: { app: station } }
+      containers:
+        - name: station
+          image: europe-central2-docker.pkg.dev/meta-fulcrum-516610-s1/voyager/station:main-dnscluster
+          envFrom:
+            - secretRef: { name: station }
+          env:
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            - { name: STATION_NODE_NAME, value: "station@$(POD_IP)" }
+            - { name: STATION_DIST_PORT, value: "9100" }
+            - { name: DNS_CLUSTER_QUERY, value: station-headless.station-secure.svc.cluster.local }
+            - { name: PHX_HOST, value: secure.34-118-62-3.sslip.io }
+            # The release writes its runtime config to RELEASE_TMP at boot; the root FS is read-only.
+            - { name: RELEASE_TMP, value: /tmp }
+            - { name: ERL_CRASH_DUMP, value: /tmp/erl_crash.dump }
+          ports:
+            - { name: http, containerPort: 4000 }
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          # force_ssl redirects every host but localhost, so probes send that Host header.
+          readinessProbe:
+            httpGet: { path: /leaderboard, port: http, httpHeaders: [{ name: Host, value: localhost }] }
+          livenessProbe:
+            httpGet: { path: /leaderboard, port: http, httpHeaders: [{ name: Host, value: localhost }] }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+            limits: { memory: 512Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            # ponytail: leaderboard on an emptyDir, lost when the pod goes; use a PVC to keep it.
+            - { name: data, mountPath: /var/lib/station }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 64Mi }
+        - name: data
+          emptyDir: { sizeLimit: 64Mi }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: station
+  namespace: station-secure
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app: station }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: station
+  namespace: station-secure
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [secure.34-118-62-3.sslip.io]
+      secretName: station-tls
+  rules:
+    - host: secure.34-118-62-3.sslip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: station
+                port: { name: http }
+---
+# Network policies: nothing gets in except Traefik (HTTP, and cert-manager's HTTP-01
+# solver) and the other replica (epmd + distribution). kubectl port-forward bypasses these.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: station-secure
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-from-traefik
+  namespace: station-secure
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: traefik }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-distribution-between-replicas
+  namespace: station-secure
+spec:
+  podSelector:
+    matchLabels: { app: station }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app: station }
+      ports:
+        - { port: 4369 }
+        - { port: 9100 }

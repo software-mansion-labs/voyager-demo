@@ -1,0 +1,16 @@
+# Lets the station-bastion VM (SSH Tunnel for Voyager) reach epmd and the distribution port.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-distribution-from-bastion
+  namespace: station-secure
+spec:
+  podSelector:
+    matchLabels: { app: station }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - ipBlock: { cidr: 10.186.0.5/32 }
+      ports:
+        - { port: 4369 }
+        - { port: 9100 }

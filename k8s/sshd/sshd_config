@@ -1,0 +1,19 @@
+# Runs as uid 1001, so only that user (voyager) can log in. Host key and authorized
+# keys are mounted from a Secret and a ConfigMap.
+Port 2222
+HostKey /etc/ssh/host/ssh_host_ed25519_key
+AuthorizedKeysFile /etc/ssh/authorized/authorized_keys
+PidFile none
+UsePAM no
+# Mounted files are owned by root, which StrictModes rejects.
+StrictModes no
+AllowUsers voyager
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AllowTcpForwarding local
+PermitOpen *:4369 *:9100
+AllowAgentForwarding no
+X11Forwarding no
+PermitTunnel no
+GatewayPorts no

@@ -1,0 +1,8 @@
+# gcloud builds submit <dir> --region=europe-central2 --config=k8s/cloudbuild.yaml --substitutions=_IMAGE=<image>
+# CLOUD_LOGGING_ONLY: a new project's default build account has no logs bucket, and the build is refused without it.
+steps:
+  - name: gcr.io/cloud-builders/docker
+    args: [build, -t, $_IMAGE, .]
+images: [$_IMAGE]
+options:
+  logging: CLOUD_LOGGING_ONLY

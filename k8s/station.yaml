@@ -1,0 +1,91 @@
+# voyager-demo (main) on Kubernetes the usual way:
+# Deployment -> ClusterIP Service -> Ingress (Traefik), TLS from cert-manager + Let's Encrypt.
+# Node name station@<pod IP>, distribution port 9100, nothing exposed but HTTP(S).
+# Secret `station` (SECRET_KEY_BASE, STATION_OPS_PASSWORD, STATION_COOKIE) is created by kubectl.
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt
+spec:
+  acme:
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-account
+    solvers:
+      - http01:
+          ingress:
+            ingressClassName: traefik
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: station
+  namespace: station
+spec:
+  # One station: game state lives in this node, so a second replica would be a second station.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: station
+  template:
+    metadata:
+      labels:
+        app: station
+    spec:
+      containers:
+        - name: station
+          image: europe-central2-docker.pkg.dev/meta-fulcrum-516610-s1/voyager/station:main
+          envFrom:
+            - secretRef: { name: station }
+          env:
+            - { name: POD_IP, valueFrom: { fieldRef: { fieldPath: status.podIP } } }
+            - { name: STATION_NODE_NAME, value: "station@$(POD_IP)" }
+            - { name: STATION_DIST_PORT, value: "9100" }
+            - { name: PHX_HOST, value: 34-118-62-3.sslip.io }
+          ports:
+            - { name: http, containerPort: 4000 }
+          # force_ssl redirects every host but localhost, so probes send that Host header.
+          readinessProbe:
+            httpGet: { path: /leaderboard, port: http, httpHeaders: [{ name: Host, value: localhost }] }
+          livenessProbe:
+            httpGet: { path: /leaderboard, port: http, httpHeaders: [{ name: Host, value: localhost }] }
+            periodSeconds: 30
+          resources:
+            requests: { cpu: 100m, memory: 256Mi }
+          # ponytail: leaderboard in the container's /var/lib/station, lost on pod restart; add a PVC to keep it.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: station
+  namespace: station
+spec:
+  selector:
+    app: station
+  ports:
+    - { name: http, port: 80, targetPort: http }
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: station
+  namespace: station
+  annotations:
+    cert-manager.io/cluster-issuer: letsencrypt
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [34-118-62-3.sslip.io]
+      secretName: station-tls
+  rules:
+    - host: 34-118-62-3.sslip.io
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: station
+                port: { name: http }
